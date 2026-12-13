@@ -1,0 +1,15 @@
+# Ambiente hml com KEDA: escala pela fila SQS (de 0 a N pods) no lugar do HPA por CPU.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../hml
+components:
+  - ../../components/keda
+patches:
+  - target:
+      kind: ScaledObject
+      name: analytics-service
+    patch: |-
+      - op: replace
+        path: /spec/triggers/0/metadata/queueURL
+        value: https://sqs.us-east-1.amazonaws.com/<ACCOUNT_ID>/togglemaster-hml-evaluation-events

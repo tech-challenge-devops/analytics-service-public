@@ -1,0 +1,16 @@
+# Componente KEDA: acrescenta o ScaledObject (escala pela fila SQS, de 0 a N pods) e remove o HPA por CPU.
+# Use pelos overlays k8s/overlays/<ambiente>-keda. Pré-requisitos: KEDA instalado no cluster e a
+# ServiceAccount keda/keda-operator anotada com a role keda_irsa_role_arn (output do terraform-eks-infra).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - scaledobject.yaml
+patches:
+  # O KEDA cria o próprio HPA; os dois juntos brigariam pelo número de réplicas.
+  - patch: |-
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: analytics-service
+        namespace: analytics

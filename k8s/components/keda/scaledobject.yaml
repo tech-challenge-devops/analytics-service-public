@@ -1,0 +1,36 @@
+# O operador do KEDA lê a profundidade da fila com a sua própria role IRSA
+# (identityOwner: keda): os pods do analytics não precisam de permissão extra.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: analytics-sqs-auth
+  namespace: analytics
+spec:
+  podIdentity:
+    provider: aws
+    identityOwner: keda
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: analytics-service
+  namespace: analytics
+  labels:
+    app.kubernetes.io/name: analytics-service
+    app.kubernetes.io/part-of: togglemaster
+spec:
+  scaleTargetRef:
+    name: analytics-service
+  minReplicaCount: 0 # sem mensagens, nenhum pod
+  maxReplicaCount: 10
+  pollingInterval: 10 # segundos entre leituras da fila
+  cooldownPeriod: 60 # segundos sem mensagens antes de voltar a 0
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: analytics-sqs-auth
+      metadata:
+        # Mesmo valor de AWS_SQS_URL no configmap.yaml (output sqs_queue_url).
+        queueURL: https://sqs.us-east-1.amazonaws.com/<ACCOUNT_ID>/togglemaster-dev-evaluation-events
+        queueLength: "5" # mensagens por pod
+        awsRegion: us-east-1

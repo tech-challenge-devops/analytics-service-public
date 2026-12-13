@@ -1,0 +1,124 @@
+name: Kubernetes (deploy / destroy)
+
+# Execução manual em Actions > "Kubernetes (deploy / destroy)" > Run workflow.
+#
+# Secrets do repositório: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+# (e AWS_SESSION_TOKEN no AWS Academy).
+#
+# Em Settings > Environments > dev | hml | prd:
+#   variable K8S_CONFIG_ENV   (opcional) conteúdo do ConfigMap em formato .env
+#   variable EKS_CLUSTER_NAME (opcional) padrão: tech-challenge-eks-<ambiente>
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente
+        type: choice
+        options: [dev, hml, prd]
+        default: dev
+      action:
+        description: Ação
+        type: choice
+        options: [deploy, destroy]
+        default: deploy
+      image_tag:
+        description: Tag da imagem no ECR (o SHA do commit ou latest)
+        type: string
+        default: latest
+      confirm:
+        description: 'Para destroy, digite "destroy-<ambiente>" (ex.: destroy-dev)'
+        type: string
+        required: false
+        default: ""
+      keda:
+        description: "Deploy com KEDA (escala pela fila SQS, k8s/components/keda) em vez do HPA"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-analytics-service-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  SERVICE: analytics-service
+  NAMESPACE: analytics
+  AWS_REGION: us-east-1
+  KUSTOMIZE_DIR: ${{ format('k8s/overlays/{0}{1}', inputs.environment, inputs.keda && '-keda' || '') }}
+
+jobs:
+  k8s:
+    name: ${{ inputs.action }} (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Confirmar destroy
+        if: inputs.action == 'destroy' && inputs.confirm != format('destroy-{0}', inputs.environment)
+        run: |
+          echo "::error::Para destruir, digite exatamente destroy-${{ inputs.environment }} no campo de confirmação."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: kubeconfig do EKS
+        env:
+          CLUSTER: ${{ vars.EKS_CLUSTER_NAME || format('tech-challenge-eks-{0}', inputs.environment) }}
+        run: aws eks update-kubeconfig --name "$CLUSTER" --region "$AWS_REGION"
+
+      - name: Preparar manifestos
+        if: inputs.action == 'deploy'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          CONFIG_ENV: ${{ vars.K8S_CONFIG_ENV }}
+        working-directory: k8s/base
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+
+          # Conta, imagem (tag) e role/fila do ambiente ficam em k8s/overlays/<ambiente>; o workflow só
+          # ajusta o ID da conta e a tag da imagem no overlay escolhido.
+          for overlay in "../overlays/$ENVIRONMENT/kustomization.yaml" "../overlays/$ENVIRONMENT-keda/kustomization.yaml"; do
+            [ -f "$overlay" ] || continue
+            sed -Ei "s#(arn:aws:iam::)[0-9]{12}#\1$account#; s#(amazonaws\.com/)[0-9]{12}/#\1$account/#; s#newName: [0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/#newName: $registry/#; s#newTag: .*#newTag: $IMAGE_TAG#" "$overlay"
+          done
+
+          if [ -n "$CONFIG_ENV" ]; then
+            printf '%s\n' "$CONFIG_ENV" > /tmp/config.env
+            kubectl create configmap "$SERVICE-config" -n "$NAMESPACE" \
+              --from-env-file=/tmp/config.env --dry-run=client -o yaml > configmap.yaml
+          fi
+
+      - name: Deploy
+        if: inputs.action == 'deploy'
+        env:
+          USE_KEDA: ${{ inputs.keda }}
+        run: |
+          # KEDA e HPA não podem gerenciar a mesma Deployment (o webhook do KEDA recusa).
+          # O kubectl apply não remove o que a variante anterior criou, então limpa antes.
+          if [ "$USE_KEDA" = "true" ]; then
+            kubectl -n "$NAMESPACE" delete hpa "$SERVICE" --ignore-not-found
+          else
+            kubectl -n "$NAMESPACE" delete scaledobject "$SERVICE" --ignore-not-found 2>/dev/null || true
+          fi
+          kubectl apply -k "$KUSTOMIZE_DIR"
+          kubectl -n "$NAMESPACE" rollout status deployment/"$SERVICE" --timeout=5m
+
+      # Apaga tudo o que os manifestos criaram, inclusive o namespace (e, com
+      # ele, Secrets, ConfigMaps, HPA e Ingress do serviço).
+      - name: Destroy
+        if: inputs.action == 'destroy'
+        run: |
+          kubectl delete -k "$KUSTOMIZE_DIR" --ignore-not-found --wait=true --timeout=5m
+          kubectl delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+

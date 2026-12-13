@@ -1,0 +1,27 @@
+# Exposto pelo Nginx Ingress Controller (ingressClassName: nginx).
+# Todos os serviços compartilham o mesmo Load Balancer; cada um declara
+# o seu próprio caminho no seu namespace.
+# /analytics/<rota> é reescrito para /<rota> antes de chegar ao analytics-service (ex.: /analytics/health -> /health).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: analytics-service
+  namespace: analytics
+  labels:
+    app.kubernetes.io/name: analytics-service
+    app.kubernetes.io/part-of: togglemaster
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /analytics(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: analytics-service
+                port:
+                  name: http

@@ -1,0 +1,32 @@
+# Ambiente hml: só o que muda em relação a ../../base (conta, role IRSA, filas, hosts e tag da imagem).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: analytics
+resources:
+  - ../../base
+images:
+  - name: <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/analytics-service
+    newName: <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/analytics-service
+    newTag: latest # o workflow troca pela tag informada
+patches:
+  - target:
+      kind: ServiceAccount
+      name: analytics-service
+    patch: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: analytics-service
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/togglemaster-hml-analytics-service
+  - target:
+      kind: ConfigMap
+      name: analytics-service-config
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: analytics-service-config
+      data:
+          AWS_SQS_URL: "https://sqs.us-east-1.amazonaws.com/<ACCOUNT_ID>/togglemaster-hml-evaluation-events"
+          AWS_DYNAMODB_TABLE: "togglemaster-hml-analytics-events"
